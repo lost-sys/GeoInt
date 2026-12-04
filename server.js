@@ -395,6 +395,54 @@ const httpServer = http.createServer(async (req, res) => {
         : []).slice(0, 12);
       return J(res, 200, { ok: true, text, model: usedModel, mapsSources, webSources });
     }
+    /* ---- Relais IA des clés personnelles : contourne les blocages CORS sans stocker les clés ---- */
+    if (p === '/api/ai/gemini' && m === 'POST') {
+      const key = String(B.key || '').trim(), model = String(B.model || '');
+      if (!key || key.length > 2048) throw E(400, 'Clé Gemini absente ou invalide.');
+      if (!/^gemini-[a-zA-Z0-9._-]{2,100}$/.test(model)) throw E(400, 'Modèle Gemini invalide.');
+      if (!B.payload || typeof B.payload !== 'object' || Array.isArray(B.payload)) throw E(400, 'Requête Gemini invalide.');
+      let upstream;
+      try {
+        upstream = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+          method:'POST', headers:{'Content-Type':'application/json','x-goog-api-key':key},
+          body:JSON.stringify(B.payload), signal:AbortSignal.timeout(60000)
+        });
+      } catch (err) {
+        console.error('Relais Gemini inaccessible:', err.name || 'erreur réseau');
+        throw E(502, 'Le serveur GeoInt ne parvient pas à joindre Gemini.');
+      }
+      let data={}; try { data=await upstream.json(); } catch {}
+      return J(res, upstream.status, data);
+    }
+    if (p === '/api/ai/provider' && m === 'POST') {
+      const provider = String(B.provider || ''), key = String(B.key || '').trim();
+      const endpoints = {
+        claude:'https://api.anthropic.com/v1/messages',
+        openai:'https://api.openai.com/v1/chat/completions',
+        groq:'https://api.groq.com/openai/v1/chat/completions',
+        openrouter:'https://openrouter.ai/api/v1/chat/completions'
+      };
+      if (!endpoints[provider]) throw E(400, 'Fournisseur IA non pris en charge par le relais.');
+      if (!key || key.length > 2048) throw E(400, 'Clé API absente ou invalide.');
+      if (!B.payload || typeof B.payload !== 'object' || Array.isArray(B.payload)) throw E(400, 'Requête fournisseur invalide.');
+      const headers={'Content-Type':'application/json'};
+      if (provider === 'claude') {
+        headers['x-api-key']=key;
+        headers['anthropic-version']='2023-06-01';
+      } else headers.Authorization='Bearer '+key;
+      let upstream;
+      try {
+        upstream=await fetch(endpoints[provider], {
+          method:'POST',headers,body:JSON.stringify(B.payload),signal:AbortSignal.timeout(60000)
+        });
+      } catch (err) {
+        console.error('Relais fournisseur IA inaccessible:',provider,err.name||'erreur réseau');
+        throw E(502, 'Le serveur GeoInt ne parvient pas à joindre '+provider+'.');
+      }
+      let data={}; try { data=await upstream.json(); } catch {}
+      return J(res,upstream.status,data);
+    }
+
     if (p === '/api/me') return J(res, 200, { name:me.name, admin:me.admin, premium:!!DB.users[me.key]?.premium, nameGradient:DB.users[me.key]?.nameGradient||'none', roles:me.roles.map(roleView), permissions:[...new Set(me.permissions)], avatar:DB.users[me.key]?.avatar||'', bio:DB.users[me.key]?.bio||'', timeoutUntil:Number(DB.users[me.key]?.timeoutUntil)||0 });
     if (p === '/api/me/profile' && m === 'PATCH') {
       const u=DB.users[me.key];
