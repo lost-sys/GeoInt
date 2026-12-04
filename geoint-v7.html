@@ -1000,7 +1000,7 @@ async function gCall({parts,schema,search,maps}){
 async function claudeCall(P,{parts,schema}){
   const text=parts.filter(p=>p.text).map(p=>p.text).join('\n\n')+(schema?'\n\nRéponds uniquement avec un objet JSON valide conforme à ce schéma (types en majuscules) : '+JSON.stringify(schema):''),img=parts.find(p=>p.inline_data),content=[{type:'text',text},...(img?[{type:'image',source:{type:'base64',media_type:img.inline_data.mime_type,data:img.inline_data.data}}]:[])],errs=[];
   for(const model of P.models){
-    let r;try{r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':P.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model,max_tokens:4000,messages:[{role:'user',content}]})})}catch{throw new Error('Anthropic inaccessible depuis ce navigateur (réseau ou autorisation CORS du compte).')}
+    let r;try{r=await fetch('/api/ai/provider',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({provider:'claude',key:P.key,payload:{model,max_tokens:4000,messages:[{role:'user',content}]}})})}catch{throw new Error('Relais GeoInt vers Anthropic inaccessible. Vérifie la connexion au serveur.')}
     let data={};try{data=await r.json()}catch{}
     if(r.ok){const answer=(data.content||[]).filter(x=>x.type==='text').map(x=>x.text||'').join('');if(answer)return answer;errs.push(model+' → réponse vide');continue}
     const detail=String(data.error?.message||'').slice(0,180);
@@ -1016,7 +1016,7 @@ async function oaCall(P,{parts,schema}){
     let rateLimited=false;
     for(const json of [true,false]){
       for(let attempt=0;attempt<2;attempt++){
-        let r;try{r=await fetch(P.url,{method:'POST',headers:{'Content-Type':'application/json',...(P.key?{Authorization:'Bearer '+P.key}:{})},body:JSON.stringify({model:m,messages:[{role:'user',content}],max_tokens:4000,...(json?{response_format:{type:'json_object'}}:{})})})}catch{throw new Error('injoignable (réseau, ou le service refuse les appels depuis un navigateur)')}
+        let r;try{const payload={model:m,messages:[{role:'user',content}],max_tokens:4000,...(json?{response_format:{type:'json_object'}}:{})};r=P.id.startsWith('custom')?await fetch(P.url,{method:'POST',headers:{'Content-Type':'application/json',...(P.key?{Authorization:'Bearer '+P.key}:{})},body:JSON.stringify(payload)}):await fetch('/api/ai/provider',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({provider:P.id,key:P.key,payload})})}catch{throw new Error('Relais GeoInt vers '+P.name+' inaccessible. Vérifie la connexion au serveur.')}
         if(r.ok){
           const data=await r.json(),message=data.choices?.[0]?.message,raw=message?.content,t=typeof raw==='string'?raw:Array.isArray(raw)?raw.map(x=>typeof x==='string'?x:(typeof x?.text==='string'?x.text:'')).join(''):'';
           if(t)return t;
@@ -1072,7 +1072,7 @@ async function callGemini(body){
   let custom=localStorage.getItem('gemini_model');if(custom&&!validModel(custom)){localStorage.removeItem('gemini_model');custom=null}
   const economic=localStorage.getItem('gemini_eco')==='1'; for(const m of [...new Set(mapsGrounding?['gemini-3.5-flash-lite','gemini-3.1-flash-lite']:economic?['gemini-3.5-flash-lite','gemini-3.1-flash-lite']:[custom,...MODELS].filter(Boolean))]){
     for(let a=0;a<3;a++){
-      let r;try{r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m.replace(/^models\//,'')}:generateContent?key=${k}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(apiBody)})}catch{throw new Error('Réseau injoignable (hors ligne ou bloqueur de pub ?)')}
+      let r;try{r=await fetch('/api/ai/gemini',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({key:getKey(),model:m.replace(/^models\//,''),payload:apiBody})})}catch{throw new Error('Relais GeoInt vers Gemini inaccessible. Vérifie la connexion au serveur.')}
       if(r.ok){const data=await r.json(),candidate=data.candidates?.[0],t=candidate?.content?.parts?.map(p=>p.text||'').join('');if(body.mapsGrounding){const chunks=candidate?.groundingMetadata?.groundingChunks||[];lastMapsSources=chunks.flatMap(chunk=>chunk?.maps?.title&&chunk?.maps?.uri?[{title:String(chunk.maps.title).slice(0,160),uri:String(chunk.maps.uri).slice(0,1000)}]:[]).slice(0,12);lastWebSources=chunks.flatMap(chunk=>chunk?.web?.title&&chunk?.web?.uri?[{title:String(chunk.web.title).slice(0,160),uri:String(chunk.web.uri).slice(0,1000)}]:[]).slice(0,12)}if(!t)throw new Error('Réponse vide : image refusée par le filtre de sécurité ?');return t}
       let msg='';try{msg=(await r.json()).error?.message||''}catch{}
       if(soft.includes(r.status)&&a<2){toast(`${m} surchargé, nouvel essai…`);await wait(2000*(a+1));continue}
