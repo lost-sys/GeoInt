@@ -422,17 +422,34 @@ const httpServer = http.createServer(async (req, res) => {
         groq:'https://api.groq.com/openai/v1/chat/completions',
         openrouter:'https://openrouter.ai/api/v1/chat/completions'
       };
-      if (!endpoints[provider]) throw E(400, 'Fournisseur IA non pris en charge par le relais.');
-      if (!key || key.length > 2048) throw E(400, 'Clé API absente ou invalide.');
+      let endpoint=endpoints[provider];
+      if (provider === 'custom') {
+        let customUrl;
+        try { customUrl=new URL(String(B.url||'')); } catch { throw E(400,'URL du fournisseur personnalisé invalide.'); }
+        const allowedPaths={
+          'api.mistral.ai':['/v1/chat/completions'],
+          'models.github.ai':['/inference/chat/completions'],
+          'router.huggingface.co':['/v1/chat/completions'],
+          'api.sambanova.ai':['/v1/chat/completions'],
+          'text.pollinations.ai':['/openai']
+        };
+        if (customUrl.protocol!=='https:' || !allowedPaths[customUrl.hostname]?.includes(customUrl.pathname) || customUrl.port) {
+          throw E(400,'Ce fournisseur personnalisé n’est pas pris en charge par le relais sécurisé.');
+        }
+        endpoint=customUrl.origin+customUrl.pathname;
+      }
+      if (!endpoint) throw E(400, 'Fournisseur IA non pris en charge par le relais.');
+      const keyOptional=provider==='custom' && new URL(endpoint).hostname==='text.pollinations.ai';
+      if ((!key && !keyOptional) || key.length > 2048) throw E(400, 'Clé API absente ou invalide.');
       if (!B.payload || typeof B.payload !== 'object' || Array.isArray(B.payload)) throw E(400, 'Requête fournisseur invalide.');
       const headers={'Content-Type':'application/json'};
       if (provider === 'claude') {
         headers['x-api-key']=key;
         headers['anthropic-version']='2023-06-01';
-      } else headers.Authorization='Bearer '+key;
+      } else if (key) headers.Authorization='Bearer '+key;
       let upstream;
       try {
-        upstream=await fetch(endpoints[provider], {
+        upstream=await fetch(endpoint, {
           method:'POST',headers,body:JSON.stringify(B.payload),signal:AbortSignal.timeout(60000)
         });
       } catch (err) {
