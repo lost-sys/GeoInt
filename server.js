@@ -21,9 +21,13 @@ const reserveKlipyCall = () => {
   if (klipyApiCallTimes.length >= 90) throw E(429, 'Limite horaire de recherche atteinte. Réessaie plus tard.');
   klipyApiCallTimes.push(Date.now());
 };
-const ECONOMIC_AI_MODEL = /^[a-zA-Z0-9._-]+$/.test(process.env.ECONOMIC_AI_MODEL || '')
-  ? process.env.ECONOMIC_AI_MODEL
-  : 'gemini-3.5-flash-lite';
+// Modèles Gemini économiques actuellement pris en charge (Gemini Developer API).
+// Une ancienne valeur Render (ex. gemini-2.5-flash-lite) ne doit pas bloquer le mode économique.
+const ECONOMIC_AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const requestedEconomicModel = String(process.env.ECONOMIC_AI_MODEL || '').trim();
+const ECONOMIC_AI_MODEL = ECONOMIC_AI_MODELS.includes(requestedEconomicModel)
+  ? requestedEconomicModel
+  : ECONOMIC_AI_MODELS[0];
 
 const defaults = () => ({
   users:{}, sessions:{}, records:[], logs:[], chat:{},
@@ -331,36 +335,52 @@ const httpServer = http.createServer(async (req, res) => {
       if (B.schema && typeof B.schema === 'object' && !Array.isArray(B.schema)) {
         payload.generationConfig = { responseMimeType: 'application/json', responseSchema: B.schema };
       }
-      let upstream, result = {};
+      let upstream, result = {}, usedModel = ECONOMIC_AI_MODEL;
       const retryableStatuses = new Set([500, 502, 503, 504]);
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          upstream = await fetch(
-            'https://generativelanguage.googleapis.com/v1beta/models/' + ECONOMIC_AI_MODEL + ':generateContent',
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ECONOMIC_AI_API_KEY },
-              body: JSON.stringify(payload),
-              signal: AbortSignal.timeout(60000)
-            }
-          );
-        } catch (err) {
-          console.error('IA économique inaccessible:', err.name || 'erreur réseau');
-          throw E(502, 'Service IA économique inaccessible. Réessaie dans un instant.');
+      const modelsToTry = [...new Set([ECONOMIC_AI_MODEL, ...ECONOMIC_AI_MODELS])];
+      for (let modelIndex = 0; modelIndex < modelsToTry.length; modelIndex++) {
+        usedModel = modelsToTry[modelIndex];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            upstream = await fetch(
+              'https://generativelanguage.googleapis.com/v1beta/models/' + usedModel + ':generateContent',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ECONOMIC_AI_API_KEY },
+                body: JSON.stringify(payload),
+                signal: AbortSignal.timeout(60000)
+              }
+            );
+          } catch (err) {
+            console.error('IA économique inaccessible:', err.name || 'erreur réseau');
+            throw E(502, 'Service IA économique inaccessible. Vérifie la connexion du serveur Render puis réessaie.');
+          }
+          if (!retryableStatuses.has(upstream.status) || attempt === 1) break;
+          console.warn('IA économique: erreur temporaire ' + upstream.status + ', nouvelle tentative.');
+          await new Promise(resolve => setTimeout(resolve, 1200));
         }
-        if (!retryableStatuses.has(upstream.status) || attempt === 1) break;
-        console.warn('IA économique: erreur temporaire ' + upstream.status + ', nouvelle tentative.');
-        await new Promise(resolve => setTimeout(resolve, 1200));
+        if (upstream.ok) break;
+        let errorBody = {};
+        try { errorBody = await upstream.clone().json(); } catch {}
+        const upstreamMessage = String(errorBody.error?.message || '');
+        const unknownModel = upstream.status === 404 ||
+          (upstream.status === 400 && /model.*(not found|does not exist|not supported|unsupported)|not found.*model/i.test(upstreamMessage));
+        if (unknownModel && modelIndex < modelsToTry.length - 1) {
+          console.warn('Modèle Gemini indisponible (' + usedModel + '), essai du modèle de secours.');
+          continue;
+        }
+        result = errorBody;
+        break;
       }
-      try { result = await upstream.json(); } catch {}
+      try { if (!result || !Object.keys(result).length) result = await upstream.json(); } catch {}
       if (!upstream.ok) {
         const detail = String(result.error?.message || '').slice(0, 240);
         console.error('IA économique:', upstream.status, detail);
-        if (upstream.status === 400) throw E(502, 'Requête refusée par Gemini : vérifie le modèle et le format envoyé.');
+        if (upstream.status === 400) throw E(502, 'Gemini refuse le format de la requête. Détail : ' + detail);
         if (upstream.status === 401 || upstream.status === 403) throw E(502, 'Clé Gemini invalide ou accès API non autorisé. Vérifie ECONOMIC_AI_API_KEY sur Render.');
         if (upstream.status === 429) throw E(503, 'Quota Gemini atteint. Réessaie plus tard.');
         if (retryableStatuses.has(upstream.status)) throw E(503, 'Gemini est temporairement indisponible ou surchargé. Réessaie dans quelques instants.');
-        throw E(502, 'Gemini a renvoyé une erreur (' + upstream.status + ').');
+        throw E(502, 'Gemini a renvoyé une erreur (' + upstream.status + '). ' + detail);
       }
       const text = (result.candidates?.[0]?.content?.parts || [])
         .map(part => typeof part.text === 'string' ? part.text : '')
@@ -373,7 +393,7 @@ const httpServer = http.createServer(async (req, res) => {
       const webSources = groundingChunks.flatMap(chunk => chunk?.web?.uri && chunk?.web?.title
         ? [{ title: String(chunk.web.title).slice(0, 160), uri: String(chunk.web.uri).slice(0, 1000) }]
         : []).slice(0, 12);
-      return J(res, 200, { ok: true, text, model: ECONOMIC_AI_MODEL, mapsSources, webSources });
+      return J(res, 200, { ok: true, text, model: usedModel, mapsSources, webSources });
     }
     if (p === '/api/me') return J(res, 200, { name:me.name, admin:me.admin, premium:!!DB.users[me.key]?.premium, nameGradient:DB.users[me.key]?.nameGradient||'none', roles:me.roles.map(roleView), permissions:[...new Set(me.permissions)], avatar:DB.users[me.key]?.avatar||'', bio:DB.users[me.key]?.bio||'', timeoutUntil:Number(DB.users[me.key]?.timeoutUntil)||0 });
     if (p === '/api/me/profile' && m === 'PATCH') {
