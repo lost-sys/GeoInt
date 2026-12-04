@@ -1016,7 +1016,7 @@ async function oaCall(P,{parts,schema}){
     let rateLimited=false;
     for(const json of [true,false]){
       for(let attempt=0;attempt<2;attempt++){
-        let r;try{const payload={model:m,messages:[{role:'user',content}],max_tokens:4000,...(json?{response_format:{type:'json_object'}}:{})};await fetch('/api/ai/provider',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({provider:P.id.startsWith('custom')?'custom':P.id,url:P.url,key:P.key,payload})})}catch{throw new Error('Relais GeoInt vers '+P.name+' inaccessible. Vérifie la connexion au serveur.')}
+        let r;try{const payload={model:m,messages:[{role:'user',content}],max_tokens:4000,...(json?{response_format:{type:'json_object'}}:{})};r=await fetch('/api/ai/provider',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({provider:P.id.startsWith('custom')?'custom':P.id,url:P.url,key:P.key,payload})})}catch{throw new Error('Relais GeoInt vers '+P.name+' inaccessible. Vérifie la connexion au serveur.')}
         if(r.ok){
           const data=await r.json(),message=data.choices?.[0]?.message,raw=message?.content,t=typeof raw==='string'?raw:Array.isArray(raw)?raw.map(x=>typeof x==='string'?x:(typeof x?.text==='string'?x.text:'')).join(''):'';
           if(t)return t;
