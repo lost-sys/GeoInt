@@ -1007,13 +1007,13 @@ $('#run').onclick=async()=>{
       mapsCheck=await callMapsGrounded({parts:[{text:MAPS_PROMPT+'\n\nVisible clues and inventory: '+clueText+'\n\nEXIF: '+(exifInfo||'none')},part(full)]});
     }catch(e){mapsCheck='Google Maps n’a pas pu être interrogé pour cette analyse. Les hypothèses devront rester prudentes.';toast('Vérification Google Maps indisponible ; analyse visuelle poursuivie.')}
     const mapsContext=mapsCheck?'\n\nVérification Google Maps (résultat de recherche, pas une preuve de correspondance visuelle) :\n'+mapsCheck:'\n\nAucune vérification Google Maps disponible.';
-    const t=await callAI({parts:[{text:FINAL_PROMPT+'\n\nMétadonnées EXIF : '+(exifInfo||'aucune')+(E?'\n\n(Aucun inventaire séparé : examine chaque détail visible avant de conclure.)':'\n\nInventaire des indices (JSON) :\n'+JSON.stringify(inv.items||[]))+mapsContext},part(full)],schema:FINAL_SCHEMA,search:!E});
+    const t=await callAI({parts:[{text:FINAL_PROMPT+'\n\nMétadonnées EXIF : '+(exifInfo||'aucune')+(E?'\n\n(Aucun inventaire séparé : examine chaque détail visible avant de conclure.)':'\n\nInventaire des indices (JSON) :\n'+JSON.stringify(inv.items||[]))+mapsContext},part(full)],schema:FINAL_SCHEMA});
     st('3/3 · Mise en cohérence des résultats…');
     const fin=parseJson(t);if(!fin.maps_check)fin.maps_check=mapsCheck?'Résultats de lieux disponibles, voir le rapport de vérification ci-dessous.':'Aucune vérification fiable disponible.';show(fin);log('analyse',null,[fin.candidates?.[0]?'confiance '+Math.round(fin.candidates[0].confidence)+' %':'',lastAI?'IA '+lastAI:''].filter(Boolean).join(' · '));
   }catch(e){$('#sum').innerHTML=`<span class="warn">${esc(e.message)}</span>`}
   b.disabled=false;b.textContent="Analyser l'image";
 };
-const MODELS=['gemini-3.8-flash','gemini-3.7-flash','gemini-3.5-flash-lite','gemini-3.1-flash-lite'];
+const MODELS=['gemini-3.8-flash','gemini-3.5-flash-lite'];
 const validModel=m=>/^(models\/)?gemini-[a-z0-9.\-]+$/i.test(m||'');
 const failed=new Set();
 async function gCall({parts,schema,search,maps}){
@@ -1092,22 +1092,38 @@ async function callAI(req){
 }
 async function callGemini(body){
   const mapsGrounding=body.mapsGrounding===true,apiBody={...body};delete apiBody.mapsGrounding;
-  const k=encodeURIComponent(getKey()),errs=[],wait=ms=>new Promise(r=>setTimeout(r,ms)),soft=[500,502,503,504];
+  const wait=ms=>new Promise(r=>setTimeout(r,ms));
   let custom=localStorage.getItem('gemini_model');if(custom&&!validModel(custom)){localStorage.removeItem('gemini_model');custom=null}
-  const economic=localStorage.getItem('gemini_eco')==='1'; for(const m of [...new Set(mapsGrounding?['gemini-3.5-flash-lite','gemini-3.1-flash-lite']:economic?['gemini-3.5-flash-lite','gemini-3.1-flash-lite']:[custom,...MODELS].filter(Boolean))]){
-    for(let a=0;a<3;a++){
-      let r;try{r=await fetch('/api/ai/gemini',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({key:getKey(),model:m.replace(/^models\//,''),payload:apiBody})})}catch{throw new Error('Relais GeoInt vers Gemini inaccessible. Vérifie la connexion au serveur.')}
-      if(r.ok){const data=await r.json(),candidate=data.candidates?.[0],t=candidate?.content?.parts?.map(p=>p.text||'').join('');if(body.mapsGrounding){const chunks=candidate?.groundingMetadata?.groundingChunks||[];lastMapsSources=chunks.flatMap(chunk=>chunk?.maps?.title&&chunk?.maps?.uri?[{title:String(chunk.maps.title).slice(0,160),uri:String(chunk.maps.uri).slice(0,1000)}]:[]).slice(0,12);lastWebSources=chunks.flatMap(chunk=>chunk?.web?.title&&chunk?.web?.uri?[{title:String(chunk.web.title).slice(0,160),uri:String(chunk.web.uri).slice(0,1000)}]:[]).slice(0,12)}if(!t)throw new Error('Réponse vide : image refusée par le filtre de sécurité ?');return t}
-      let msg='';try{msg=(await r.json()).error?.message||''}catch{}
-      if(soft.includes(r.status)&&a<2){toast(`${m} surchargé, nouvel essai…`);await wait(2000*(a+1));continue}
-      const ra=r.status===429?parseFloat((msg.match(/retry in ([\d.]+)s/i)||[])[1]):NaN;
-      if(ra<=45&&a<1){toast(`Limite par minute atteinte : attente ${Math.ceil(ra)} s…`);await wait(ra*1000+500);continue}
-      errs.push(`${m} → ${r.status} ${msg.slice(0,100)}`);
-      if(r.status===401||r.status===403||(body.tools&&r.status===400))throw new Error(errs.join(' | '));
-      break;
+  const models=[...new Set([custom,...(mapsGrounding?['gemini-3.5-flash-lite','gemini-3.1-flash-lite']:MODELS)].filter(Boolean))];
+  for(let index=0;index<models.length;index++){
+    const m=models[index],model=m.startsWith('models/')?m.slice(7):m;
+    let r;try{r=await fetch('/api/ai/gemini',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({key:getKey(),model,payload:apiBody})})}catch{throw new Error('Relais GeoInt vers Gemini inaccessible. Vérifie la connexion au serveur.')}
+    let data={};try{data=await r.json()}catch{}
+    if(r.ok){
+      const candidate=data.candidates?.[0],t=candidate?.content?.parts?.map(p=>p.text||'').join('');
+      if(mapsGrounding){const chunks=candidate?.groundingMetadata?.groundingChunks||[];lastMapsSources=chunks.flatMap(chunk=>chunk?.maps?.title&&chunk?.maps?.uri?[{title:String(chunk.maps.title).slice(0,160),uri:String(chunk.maps.uri).slice(0,1000)}]:[]).slice(0,12);lastWebSources=chunks.flatMap(chunk=>chunk?.web?.title&&chunk?.web?.uri?[{title:String(chunk.web.title).slice(0,160),uri:String(chunk.web.uri).slice(0,1000)}]:[]).slice(0,12)}
+      if(!t)throw new Error('Réponse vide : image refusée par le filtre de sécurité ?');return t;
     }
+    const message=String(data.error?.message||''),details=Array.isArray(data.error?.details)?data.error.details:[];
+    const retryDetail=details.find(x=>String(x['@type']||'').includes('RetryInfo'))?.retryDelay||'',retryMatch=message.match(/retry in ([\d.]+)s/i);
+    const retrySeconds=retryMatch?Number(retryMatch[1]):(/^([\d.]+)s$/.test(retryDetail)?Number(retryDetail.slice(0,-1)):NaN);
+    if(r.status===429){
+      const quota=details.find(x=>String(x['@type']||'').includes('QuotaFailure'))?.violations?.map(v=>v.description||v.quotaId||v.quotaMetric).filter(Boolean).join('; ');
+      const reason=quota||message.slice(0,420)||'Quota ou capacité Gemini momentanément indisponible.';
+      if(Number.isFinite(retrySeconds)&&retrySeconds>0&&retrySeconds<=12){
+        toast('Gemini limite temporairement les requêtes : nouvel essai dans '+Math.ceil(retrySeconds)+' s…');await wait(retrySeconds*1000+500);
+        let retry;try{retry=await fetch('/api/ai/gemini',{method:'POST',headers:{'Content-Type':'application/json',...(sessionToken?{Authorization:'Bearer '+sessionToken}:{})},body:JSON.stringify({key:getKey(),model,payload:apiBody})})}catch{throw new Error('Relais GeoInt vers Gemini inaccessible pendant la nouvelle tentative.')}
+        let retryData={};try{retryData=await retry.json()}catch{}
+        if(retry.ok){const candidate=retryData.candidates?.[0],t=candidate?.content?.parts?.map(p=>p.text||'').join('');if(t)return t;throw new Error('Gemini a répondu sans contenu exploitable.')}
+        const retryMessage=String(retryData.error?.message||'');throw new Error('Quota Gemini atteint (429). '+retryMessage.slice(0,420)+' Vérifie les limites du projet dans Google AI Studio.');
+      }
+      throw new Error('Quota Gemini atteint (429). '+reason+(Number.isFinite(retrySeconds)?' Réessaie dans environ '+Math.ceil(retrySeconds)+' s.':'')+' Vérifie le projet sélectionné et ses limites RPM, TPM, RPD ainsi que les quotas Google Search/Maps dans AI Studio.');
+    }
+    if(r.status===404&&index<models.length-1){continue}
+    if(r.status===401||r.status===403)throw new Error('Clé Gemini invalide ou accès API non autorisé. '+message.slice(0,300));
+    throw new Error('Gemini '+r.status+' : '+message.slice(0,420));
   }
-  throw new Error((errs.length&&errs.every(e=>/→ 429/.test(e))?'Quota Gemini dépassé sur tous les modèles. Attends 1 à 2 minutes (limite par minute) ou demain (limite quotidienne), active la facturation dans Google AI Studio, ou coche « Mode économique » dans  Clé API. ':'')+errs.join(' | '));
+  throw new Error('Aucun modèle Gemini configuré ne fonctionne.');
 }
 const dest=(ll,b,d)=>{const R=6371e3,r=Math.PI/180,f=ll[0]*r,l=ll[1]*r,q=d/R,t=b*r,f2=Math.asin(Math.sin(f)*Math.cos(q)+Math.cos(f)*Math.sin(q)*Math.cos(t));return[f2/r,(l+Math.atan2(Math.sin(t)*Math.sin(q)*Math.cos(f),Math.cos(q)-Math.sin(f)*Math.sin(f2)))/r]};
 function sunInfo(lat,lng,iso,tz,hhmm){
