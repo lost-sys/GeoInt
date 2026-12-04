@@ -952,6 +952,30 @@ const MAPS_PROMPT=`Use both Google Search and Google Maps to identify the locati
 const FINAL_PROMPT=`Tu es un analyste GEOINT de niveau expert (méthodes Bellingcat et GeoGuessr). Tu as l'image, ses métadonnées EXIF éventuelles et un inventaire exhaustif d'indices. Raisonne par élimination, du général au précis : continent, pays, région, ville ou quartier, puis point exact. Pondère les indices selon leur force et signale ceux qui se contredisent. Si un GPS EXIF existe, considère-le comme vérité terrain probable et vérifie la cohérence. Utilise la recherche web si disponible pour vérifier noms de commerces, enseignes, textes, numéros ou monuments. Pour chaque candidat (3 maximum) : place, lat, lng, confidence, radius_km, reason, for, against et maps_source. maps_source doit être exactement le titre d'une fiche Google Maps fournie par l'analyse précédente, uniquement si cette fiche correspond au lieu et aux indices de la photo ; sinon mets une chaîne vide. Les coordonnées doivent correspondre au lieu de cette fiche, pas à une intuition. Sans fiche correspondante, présente le lieu comme hypothèse à faible confiance, utilise un centre de zone et un grand rayon ; n'invente jamais un point précis. Fournis aussi : summary, reasoning (déduction détaillée par étapes), clues (5 à 10 indices clés), verify (actions concrètes de vérification : recherches à faire, repères à comparer en Street View). Remplis chrono : heure locale (HH:MM) avec fourchette, période (aube, matin, midi, après-midi, crépuscule, nuit), saison et mois, température en °C (fourchette), météo, confidence, evidence (source + observation : ciel, ombres, voitures, sol, végétation, vêtements, éclairage). POSITION : n'affirme pas une position exacte du photographe à partir d'une façade ou d'une rue générique. Sans coordonnées EXIF ou repère précis confirmé par une fiche Google Maps, indique une zone approximative avec un grand rayon d'incertitude. Ne dessine pas de point de vue précis lorsque cette confirmation manque. Clés de viewpoint : subject ('personne' ou 'photographe'), lat, lng, radius_m (incertitude honnête en mètres), bearing_deg (direction vers laquelle regarde l'appareil, 0 = nord, 90 = est), landmark (nom de l'élément principal d'arrière-plan s'il est identifié), landmark_lat, landmark_lng, note (comment tu as placé la personne). TEMPS : reste prudent. Les ombres peuvent suggérer une partie de la journée, mais ne donnent pas une heure exacte sans orientation et date fiables. L'image seule ne permet généralement ni de dater la photo ni d'estimer la température réelle. Utilise de grandes fourchettes ou indique « inconnue » quand les indices ne suffisent pas ; n'invente pas une météo historique. Explique les limites dans precision_note et baisse confidence. DATE : date_best au format AAAA-MM-JJ la plus probable (déduis l'année des modèles de voitures, enseignes, travaux, produits, mode, état des bâtiments), date_range (exemple : mai 2023, plus ou moins 10 jours), date_basis (indices pour l'année et la période). Si une date EXIF existe, vérifie sa cohérence avec les indices et signale tout écart. utc_offset = décalage UTC en heures du lieu à cette date, heure d'été comprise. FICHE : narrative = un paragraphe de 4 à 7 phrases qui décrit la photo et sépare les faits visibles des déductions. Donne le lieu, la date, l'heure, la météo et la température seulement au niveau de précision permis par les indices, avec leurs marges et limites. Clés de chrono : hour_best, hour_range, hour_pm_min, daylight, date_best, date_range, date_basis, utc_offset, season, month_range, temp_c, weather, confidence, evidence (liste de source et observation), precision_note. VÉRIFICATION GOOGLE MAPS : compare explicitement les indices de l'image aux résultats Google Maps fournis. Ne transforme pas une simple proximité géographique en preuve. Si les résultats ne correspondent pas clairement aux indices visibles, dis-le, garde une confiance basse et élargis le rayon. maps_check résume les recherches, correspondances et limites en quelques phrases. Réponds en français, uniquement par un objet JSON avec exactement les clés : summary, narrative, maps_check, reasoning, clues, candidates, viewpoint, verify, chrono.`;
 const part=d=>({inline_data:{mime_type:'image/jpeg',data:d}});
 const parseJson=t=>JSON.parse(t.slice(t.indexOf('{'),t.lastIndexOf('}')+1));
+async function fitAiJpeg(data,maxBytes=2400000){
+  if(typeof data!=='string'||!data)return data;
+  if(data.length<=maxBytes)return data;
+  let binary;
+  try{binary=atob(data)}catch{throw new Error('Impossible de préparer une image pour l’analyse.')}
+  const bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+  let bitmap;
+  try{bitmap=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}))}catch{throw new Error('Impossible de compresser une image pour l’analyse.')}
+  try{
+    let scale=Math.min(1,Math.sqrt(maxBytes/data.length)*.94);
+    for(let attempt=0;attempt<8;attempt++){
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+      canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+      canvas.getContext('2d',{alpha:false}).drawImage(bitmap,0,0,canvas.width,canvas.height);
+      const quality=Math.max(.58,.84-attempt*.035);
+      const encoded=canvas.toDataURL('image/jpeg',quality).split(',')[1];
+      if(encoded.length<=maxBytes)return encoded;
+      scale*=.82;
+    }
+  }finally{bitmap.close?.()}
+  throw new Error('Une image reste trop volumineuse après compression. Essaie une photo moins lourde.');
+}
 async function cropsOf(f){
   const bm=await createImageBitmap(f),W=bm.width,H=bm.height;if(Math.max(W,H)<900)return[];
   const cols=W/H>1.65?3:2,rows=H/W>1.65?3:2,crops=[];
@@ -972,7 +996,7 @@ $('#run').onclick=async()=>{
   try{
     const E=localStorage.getItem('gemini_eco')==='1',no429=e=>{if(/→ 429/.test(e.message))throw e};
     st(E?'Analyse (mode économique)…':'Préparation : image haute résolution et recadrages…');
-    const full=await toJpeg(file,E?1600:2048),tiles=await cropsOf(file),imgs=[full,...tiles].map(part);
+    const full=await toJpeg(file,E?1600:2048),tiles=await cropsOf(file),optimizedImages=await Promise.all([full,...tiles].map(data=>fitAiJpeg(data))),imgs=optimizedImages.map(part);
     let inv={items:[]};lastMapsSources=[];lastWebSources=[];
     st('1/3 · Lecture de l’image et inventaire des indices…');
     inv=parseJson(await callAI({parts:[{text:INV_PROMPT(tiles.length)},...imgs],schema:INV_SCHEMA}));showInv(inv);
