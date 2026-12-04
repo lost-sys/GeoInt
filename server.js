@@ -115,9 +115,27 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers
 const J = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', ...CORS }); res.end(JSON.stringify(obj)); };
 const E = (code, msg) => Object.assign(new Error(msg), { code });
 const log = (author, action, rec, detail) => { DB.logs.push({ ts: Date.now(), author, action, type: rec?.type, title: rec?.title, detail: String(detail || '').slice(0, 120) }); DB.logs = DB.logs.slice(-2000); save(); };
-const body = req => new Promise((ok, ko) => { let b = '', n = 0;
-  req.on('data', c => { n += c.length; if (n > 15e6) { ko(E(413, 'Requête trop volumineuse (maximum 15 Mo).')); req.destroy(); } else b += c; });
-  req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch { ko(E(400, 'JSON invalide')); } }); });
+const body = req => new Promise((ok, ko) => {
+  let b = '', n = 0, tooLarge = false;
+  const maxBytes = 32e6; // Les analyses peuvent contenir plusieurs images JPEG encodées en base64.
+  req.on('data', c => {
+    if (tooLarge) return;
+    n += c.length;
+    if (n > maxBytes) {
+      tooLarge = true;
+      b = '';
+      ko(E(413, 'Requête trop volumineuse (maximum 32 Mo). Réduis la taille de l’image puis réessaie.'));
+      return;
+    }
+    b += c;
+  });
+  req.on('end', () => {
+    if (tooLarge) return;
+    try { ok(b ? JSON.parse(b) : {}); }
+    catch { ko(E(400, 'JSON invalide')); }
+  });
+  req.on('error', err => { if (!tooLarge) ko(err); });
+});
 const roleById = id => DB.roles.find(r => r.id === id);
 const userRoles = u => (u?.roles || ['member']).map(roleById).filter(Boolean).sort((a,b)=>b.position-a.position);
 const hasPermissionForChat = me => hasPerm(me,'moderate_chat') || hasPerm(me,'pin_records');
